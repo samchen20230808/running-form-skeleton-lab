@@ -267,6 +267,48 @@ kbd {
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.22);
 }
 
+.pill-btn.pose-active {
+  border-color: var(--accent-pose);
+  background: rgba(74, 222, 128, 0.22);
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(74, 222, 128, 0.22);
+}
+
+.form-desc {
+  margin: 8px 0 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.slider-group.is-locked {
+  opacity: 0.55;
+}
+
+.slider-group.is-locked input[type='range'] {
+  cursor: not-allowed;
+}
+
+.slider-endpoints {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.slider-endpoints .endpoint-pose {
+  color: var(--accent-pose);
+  font-weight: 600;
+}
+
+.correction-hint {
+  margin-top: 6px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: #94a3b8;
+}
+
 .mini-btn {
   padding: 4px 8px;
   font-size: 11px;

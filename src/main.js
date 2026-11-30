@@ -7,11 +7,28 @@ import { SkeletonRig } from './scene/SkeletonRig.js';
 import { LabEnvironment } from './scene/LabEnvironment.js';
 import { VisualGuides } from './scene/VisualGuides.js';
 
+const FORM_META = {
+  pose: {
+    label: 'Pose Method (標準)',
+    desc: '重心正下方支撐・整體微前傾・膕繩肌垂直拉起腳跟',
+    hint: '目前已為標準 Pose Method，切換「坐著跑」或「長尾巴」即可體驗漸變矯正。'
+  },
+  sitting: {
+    label: '坐著跑',
+    desc: '骨盆後傾・臀部下沉・跨步偏前（向右拖曳拉桿可觀察修正至 Pose Method）',
+    hint: '向右拖曳：臀部抬高 → 骨盆回正前傾 → 落點收回重心正下方'
+  },
+  longTail: {
+    label: '長尾巴',
+    desc: '腳跟後上抬過高・回收延遲（向右拖曳拉桿可觀察修正至 Pose Method）',
+    hint: '向右拖曳：縮短後甩幅度 → 改為臀部下方垂直拉起 → 軌跡更緊湊'
+  }
+};
+
 const state = {
   paceId: 'pace7',
-  sittingRun: 0,
-  longTail: 0,
-  poseMethod: 0,
+  activeForm: 'pose', // 'pose' | 'sitting' | 'longTail'
+  correction: 1.0,    // 0 = 錯誤跑姿, 1 = 標準 Pose Method
   scale: 1.0,
   isPlaying: true,
   playbackSpeed: 1,
@@ -21,6 +38,10 @@ const state = {
   cameraMode: 'side',
   phase: 0
 };
+
+function getPoseWeight() {
+  return state.activeForm === 'pose' ? 1 : state.correction;
+}
 
 // Camera preset offsets (multiplied by model scale for consistent framing)
 const CAMERA_PRESETS = {
@@ -81,7 +102,6 @@ function setCameraMode(mode) {
 }
 
 controls.addEventListener('start', () => {
-  // Cancel auto-transition when user grabs orbit controls manually
   camTransition = null;
   if (state.cameraMode !== 'free') {
     state.cameraMode = 'free';
@@ -91,6 +111,7 @@ controls.addEventListener('start', () => {
 
 // UI DOM References
 const paceButtonsEl = document.getElementById('pace-buttons');
+const formButtonsEl = document.getElementById('form-buttons');
 const cameraButtonsEl = document.getElementById('camera-buttons');
 const speedButtonsEl = document.getElementById('speed-buttons');
 const btnPlayPause = document.getElementById('btn-play-pause');
@@ -99,14 +120,14 @@ const btnNextFrame = document.getElementById('btn-next-frame');
 const frameReadout = document.getElementById('frame-readout');
 const btnResetForm = document.getElementById('btn-reset-form');
 
-const sliderSitting = document.getElementById('slider-sitting');
-const sliderLongTail = document.getElementById('slider-longtail');
-const sliderPose = document.getElementById('slider-pose');
-const sliderScale = document.getElementById('slider-scale');
+const formDescEl = document.getElementById('form-desc');
+const correctionGroupEl = document.getElementById('correction-group');
+const correctionLeftLabelEl = document.getElementById('correction-left-label');
+const sliderCorrection = document.getElementById('slider-correction');
+const valCorrection = document.getElementById('val-correction');
+const correctionHintEl = document.getElementById('correction-hint');
 
-const valSitting = document.getElementById('val-sitting');
-const valLongTail = document.getElementById('val-longtail');
-const valPose = document.getElementById('val-pose');
+const sliderScale = document.getElementById('slider-scale');
 const valScale = document.getElementById('val-scale');
 
 const toggleTrail = document.getElementById('toggle-trail');
@@ -141,6 +162,57 @@ function updatePaceButtons() {
   });
 }
 
+function updateFormUI() {
+  const meta = FORM_META[state.activeForm] || FORM_META.pose;
+  const isStandardPose = state.activeForm === 'pose';
+
+  formButtonsEl.querySelectorAll('button').forEach((btn) => {
+    const isActive = btn.dataset.form === state.activeForm;
+    btn.classList.toggle('active', isActive && !isStandardPose);
+    btn.classList.toggle('pose-active', isActive && isStandardPose);
+  });
+
+  formDescEl.textContent = meta.desc;
+  correctionHintEl.textContent = meta.hint;
+
+  if (isStandardPose) {
+    sliderCorrection.value = '100';
+    sliderCorrection.disabled = true;
+    valCorrection.textContent = '100%';
+    correctionLeftLabelEl.textContent = '錯誤跑姿';
+    correctionGroupEl.classList.add('is-locked');
+  } else {
+    const pct = Math.round(state.correction * 100);
+    sliderCorrection.disabled = false;
+    sliderCorrection.value = String(pct);
+    valCorrection.textContent = `${pct}%`;
+    correctionLeftLabelEl.textContent = meta.label;
+    correctionGroupEl.classList.remove('is-locked');
+  }
+}
+
+function selectForm(formId) {
+  state.activeForm = formId;
+  // Standard Pose Method starts at 100%; flawed forms start at 0% so user sees the flaw first
+  state.correction = formId === 'pose' ? 1.0 : 0.0;
+  guides.clearTrails();
+  updateFormUI();
+}
+
+formButtonsEl.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => selectForm(btn.dataset.form));
+});
+
+sliderCorrection.addEventListener('input', () => {
+  if (state.activeForm === 'pose') return;
+  state.correction = Number(sliderCorrection.value) / 100;
+  valCorrection.textContent = `${sliderCorrection.value}%`;
+});
+
+btnResetForm.addEventListener('click', () => {
+  selectForm('pose');
+});
+
 function updateCameraButtons() {
   cameraButtonsEl.querySelectorAll('button').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.cam === state.cameraMode);
@@ -171,10 +243,10 @@ function stepFrame(dir) {
     setPlaying(false);
   }
   const stepPhase = 1 / FRAMES_PER_CYCLE;
-  state.phase = (((state.phase + dir * stepPhase) % 1) + 1) % 1;
+  state.phase = ((state.phase + dir * stepPhase) % 1 + 1) % 1;
 
   const preset = PACE_PRESETS[state.paceId];
-  const effectiveSpm = preset.cadenceSpm + state.poseMethod * 4;
+  const effectiveSpm = preset.cadenceSpm + getPoseWeight() * 4;
   const cyclesPerSec = effectiveSpm / 120;
   const stepDt = (dir * stepPhase) / cyclesPerSec;
   labEnv.update(stepDt, preset.speedMs);
@@ -203,40 +275,11 @@ btnPlayPause.addEventListener('click', togglePlayback);
 btnPrevFrame.addEventListener('click', () => stepFrame(-1));
 btnNextFrame.addEventListener('click', () => stepFrame(1));
 
-// Posture & scale sliders
-sliderSitting.addEventListener('input', () => {
-  state.sittingRun = Number(sliderSitting.value) / 100;
-  valSitting.textContent = `${sliderSitting.value}%`;
-});
-
-sliderLongTail.addEventListener('input', () => {
-  state.longTail = Number(sliderLongTail.value) / 100;
-  valLongTail.textContent = `${sliderLongTail.value}%`;
-});
-
-sliderPose.addEventListener('input', () => {
-  state.poseMethod = Number(sliderPose.value) / 100;
-  valPose.textContent = `${sliderPose.value}%`;
-});
-
 sliderScale.addEventListener('input', () => {
   state.scale = Number(sliderScale.value);
   valScale.textContent = `${state.scale.toFixed(2)}x`;
   rig.setScale(state.scale);
   controls.target.y = 0.92 * state.scale;
-  guides.clearTrails();
-});
-
-btnResetForm.addEventListener('click', () => {
-  state.sittingRun = 0;
-  state.longTail = 0;
-  state.poseMethod = 0;
-  sliderSitting.value = '0';
-  sliderLongTail.value = '0';
-  sliderPose.value = '0';
-  valSitting.textContent = '0%';
-  valLongTail.textContent = '0%';
-  valPose.textContent = '0%';
   guides.clearTrails();
 });
 
@@ -287,8 +330,7 @@ window.addEventListener('resize', () => {
 
 function updateTelemetryHud(leadFootOffsetCm) {
   const preset = PACE_PRESETS[state.paceId];
-  // Pose Method gently nudges cadence slightly higher/crisper when enabled
-  const effectiveSpm = Math.round(preset.cadenceSpm + state.poseMethod * 4);
+  const effectiveSpm = Math.round(preset.cadenceSpm + getPoseWeight() * 4);
   hudPace.textContent = preset.paceDisplay;
   hudSpm.textContent = `${effectiveSpm} SPM`;
   hudSpeed.textContent = preset.speedKmh > 0 ? `${preset.speedKmh.toFixed(1)} km/h` : '0.0 km/h (原地)';
@@ -307,8 +349,7 @@ function animate(now) {
   lastTime = now;
 
   const preset = PACE_PRESETS[state.paceId];
-  const effectiveSpm = preset.cadenceSpm + state.poseMethod * 4;
-  // 1 full gait cycle = 2 steps (Left + Right), so cycles/sec = SPM / 120
+  const effectiveSpm = preset.cadenceSpm + getPoseWeight() * 4;
   const cyclesPerSec = effectiveSpm / 120;
 
   const simDt = state.isPlaying ? rawDt * state.playbackSpeed : 0;
@@ -317,12 +358,10 @@ function animate(now) {
     labEnv.update(simDt, preset.speedMs);
   }
 
-  // Always re-solve pose (even while paused) so sliders react immediately
   const pose = solveRunningPose(state.phase, {
     paceId: state.paceId,
-    sittingRun: state.sittingRun,
-    longTail: state.longTail,
-    poseMethod: state.poseMethod
+    activeForm: state.activeForm,
+    correction: state.correction
   });
   rig.applyPose(pose);
 
@@ -335,7 +374,6 @@ function animate(now) {
   const frameIndex = (Math.round(state.phase * FRAMES_PER_CYCLE) % FRAMES_PER_CYCLE) + 1;
   frameReadout.textContent = `${String(frameIndex).padStart(2, '0')} / ${FRAMES_PER_CYCLE} 格`;
 
-  // Smooth camera preset transition
   if (camTransition) {
     camTransition.progress = Math.min(1, camTransition.progress + rawDt * 2.6);
     const ease = 1 - Math.pow(1 - camTransition.progress, 3);
@@ -350,6 +388,7 @@ function animate(now) {
   renderer.render(scene, camera);
 }
 
-// Initialize initial frame & start loop
+// Initialize UI & start loop
+updateFormUI();
 updateTelemetryHud(0);
 requestAnimationFrame(animate);

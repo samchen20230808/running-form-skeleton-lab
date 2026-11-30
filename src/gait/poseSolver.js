@@ -41,7 +41,58 @@ function asymBump(phase, center, riseWidth, fallWidth) {
 }
 
 /**
- * Computes single-leg angles (in radians) for the base + flawed form.
+ * Periodic monotone-safe cubic Hermite (Fritsch-Carlson) interpolation over sorted
+ * [phase, value] keyframes in [0, 1). Guarantees smooth C1 motion with zero dead zones
+ * and no overshoot between Pose Method keyframes.
+ */
+function evalCyclicSpline(phase, keys) {
+  const p = ((phase % 1) + 1) % 1;
+  const n = keys.length;
+
+  let idx = n - 1;
+  for (let i = 0; i < n; i++) {
+    if (p >= keys[i][0]) {
+      idx = i;
+    }
+  }
+
+  const [p0, v0] = keys[idx];
+  const nextIdx = (idx + 1) % n;
+  const prevIdx = (idx - 1 + n) % n;
+  const next2Idx = (idx + 2) % n;
+
+  let [p1, v1] = keys[nextIdx];
+  if (idx === n - 1) p1 += 1;
+
+  let [pm1, vm1] = keys[prevIdx];
+  if (idx === 0) pm1 -= 1;
+
+  let [p2, v2] = keys[next2Idx];
+  if (idx >= n - 2) p2 += 1;
+
+  const pp = p < keys[0][0] ? p + 1 : p;
+  const h = p1 - p0;
+  const t = clamp((pp - p0) / h, 0, 1);
+
+  const dPrev = (v0 - vm1) / (p0 - pm1);
+  const dCurr = (v1 - v0) / h;
+  const dNext = (v2 - v1) / (p2 - p1);
+
+  const m0 = dPrev * dCurr <= 0 ? 0 : 2 / (1 / dPrev + 1 / dCurr);
+  const m1 = dCurr * dNext <= 0 ? 0 : 2 / (1 / dCurr + 1 / dNext);
+
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const h00 = 2 * t3 - 3 * t2 + 1;
+  const h10 = t3 - 2 * t2 + t;
+  const h01 = -2 * t3 + 3 * t2;
+  const h11 = t3 - t2;
+
+  return h00 * v0 + h10 * h * m0 + h01 * v1 + h11 * h * m1;
+}
+
+/**
+ * Computes single-leg angles (in radians) for the flawed forms (sittingRun / longTail).
  * Phase convention for a leg:
  *   0.00 = Foot strike (Initial Contact)
  *   0.16 = Mid-stance
@@ -49,7 +100,7 @@ function asymBump(phase, center, riseWidth, fallWidth) {
  *   0.58 = Mid-swing / Heel peak fold
  *   0.85 = Terminal swing / Reach before strike
  */
-function solveLegBase(legPhase, preset, sittingRun, longTail) {
+function solveLegFlawed(legPhase, preset, sittingRun, longTail) {
   const s = preset.strideLengthFactor;
   const isInPlace = preset.id === 'inplace';
 
@@ -59,7 +110,6 @@ function solveLegBase(legPhase, preset, sittingRun, longTail) {
   const forwardReachDeg = lerp(18, 40, clamp(s / 1.05, 0, 1));
   const backwardExtDeg = preset.hipExtensionDeg;
 
-  // Base rhythmic hip swing (peaks forward around phase 0.86, peaks back around phase 0.34)
   const forwardSwing = asymBump(legPhase, 0.87, 0.28, 0.22);
   const backwardSwing = asymBump(legPhase, 0.35, 0.24, 0.26);
 
@@ -78,9 +128,7 @@ function solveLegBase(legPhase, preset, sittingRun, longTail) {
     hipXDeg += tailHoldBack;
   }
 
-  // Knee flexion (always >= 0, positive X rotation bends shin backward):
-  // 1) Stance absorption shock-flexion around mid-stance (0.14)
-  // 2) Swing fold around 0.56 (delayed/exaggerated in longTail)
+  // Knee flexion (always >= 0, positive X rotation bends shin backward)
   const stanceFlex = bump(legPhase, 0.15, 0.17) * lerp(18, 26, s);
   const preStrikeFlex = bump(legPhase, 0.95, 0.14) * lerp(12, 16, s);
 
@@ -106,18 +154,15 @@ function solveLegBase(legPhase, preset, sittingRun, longTail) {
   kneeXDeg = clamp(kneeXDeg, 4, 142);
 
   // Ankle angle (negative X = dorsiflexion/toes up, positive X = plantarflexion/toes down)
-  // Heel strike -> slight dorsiflexion; toe-off -> plantarflexion push
   const strikeDorsi = bump(legPhase, 0.98, 0.13) * -12;
   const pushPlantar = asymBump(legPhase, 0.34, 0.12, 0.16) * (isInPlace ? 10 : 22);
   let ankleXDeg = strikeDorsi + pushPlantar;
 
   if (sittingRun > 0) {
-    // Pronounced heel strike dorsiflexion when overstriding
     ankleXDeg += bump(legPhase, 0.98, 0.14) * -15 * sittingRun;
   }
 
   if (longTail > 0) {
-    // Trailing toes pointed backward in long tail
     ankleXDeg += asymBump(legPhase, 0.52, 0.15, 0.22) * 18 * longTail;
   }
 
@@ -130,59 +175,58 @@ function solveLegBase(legPhase, preset, sittingRun, longTail) {
 }
 
 /**
- * Computes single-leg angles for Pose Method target form.
- * Phase layout for crisp, continuous motion (zero hovering or freezing):
- *   0.00 - 0.36 : Stance (foot travels steadily backward on belt under COM)
- *   0.36 - 0.58 : Pose Pull (immediate upward heel fold under hip)
- *   0.58 - 1.00 : Airborne descent (shin stays vertical/tucked, continuous drop to 0.00)
+ * Computes single-leg angles for Pose Method (standard target form) using cyclic
+ * monotone-safe keyframes to ensure:
+ *   - 0.00 : Midfoot strike directly under COM (no braking / no overstriding)
+ *   - 0.15 : Running Pose (mid-stance support, soft knee, opposite leg at 0.65 Figure-4)
+ *   - 0.32 : Smooth unweighting at end of support (no forced push-off)
+ *   - 0.64 : Vertical hamstring Pull (heel tucked under hip, synced with opposite 0.14 Pose)
+ *   - 0.84 : Relaxed gravity drop (zero knee-lock, zero forward kick, smooth descent into 0.00)
  */
 function solveLegPoseMethod(legPhase, preset, posePelvisXDeg) {
   const s = preset.strideLengthFactor;
   const isInPlace = preset.id === 'inplace';
-  const paceNorm = clamp(s / 1.05, 0, 1);
+  const paceNorm = isInPlace ? 0 : clamp(s / 1.05, 0, 1);
 
-  // World thigh angle (+ = forward, - = backward):
-  // - 0.00 (strike): +12..+16 deg
-  // - 0.34 (end of stance): -7..-13 deg (steady backward sweep while foot is planted)
-  // - 0.72 (swing forward): +20..+26 deg, dropping smoothly into +12..+16 deg at 0.00
-  const contactThighDeg = isInPlace ? 10 : lerp(12, 16, paceNorm);
-  const backStanceDeg = isInPlace ? 3 : lerp(7, 13, paceNorm);
-  const swingPeakDeg = isInPlace ? 16 : lerp(21, 27, paceNorm);
+  // World thigh angle (+ = forward, - = backward)
+  const thighKeys = [
+    [0.00, isInPlace ? 10.0 : lerp(12.0, 15.5, paceNorm)],
+    [0.15, isInPlace ? 6.0 : lerp(5.0, 7.5, paceNorm)],
+    [0.32, isInPlace ? -2.0 : lerp(-7.0, -13.5, paceNorm)],
+    [0.46, isInPlace ? 4.0 : lerp(3.0, 5.0, paceNorm)],
+    [0.64, isInPlace ? 16.0 : lerp(19.0, 25.0, paceNorm)],
+    [0.84, isInPlace ? 14.0 : lerp(16.0, 20.5, paceNorm)]
+  ];
 
-  const backSweep = asymBump(legPhase, 0.34, 0.25, 0.16);
-  const forwardLift = asymBump(legPhase, 0.72, 0.22, 0.28);
-  const strikeHold = bump(legPhase, 0.00, 0.15);
+  // Knee flexion (+ bends shin backward)
+  const kneeKeys = [
+    [0.00, isInPlace ? 20.0 : lerp(21.0, 24.0, paceNorm)],
+    [0.15, isInPlace ? 24.0 : lerp(26.0, 29.0, paceNorm)],
+    [0.32, isInPlace ? 16.0 : lerp(15.0, 17.5, paceNorm)],
+    [0.46, isInPlace ? 54.0 : lerp(58.0, 68.0, paceNorm)],
+    [0.64, isInPlace ? 82.0 : lerp(88.0, 104.0, paceNorm)],
+    [0.84, isInPlace ? 44.0 : lerp(48.0, 56.0, paceNorm)]
+  ];
 
-  const worldThighForwardDeg =
-    -backStanceDeg * backSweep +
-    swingPeakDeg * forwardLift +
-    contactThighDeg * strikeHold * (1 - forwardLift * 0.55);
+  const worldThighForwardDeg = evalCyclicSpline(legPhase, thighKeys);
+  const rawKneeDeg = evalCyclicSpline(legPhase, kneeKeys);
+
+  // Keep shin vertical or slightly behind vertical throughout swing/landing (zero kicking)
+  const minNoKickKnee = Math.max(15, worldThighForwardDeg + 7);
+  const kneeXDeg = clamp(Math.max(rawKneeDeg, minNoKickKnee), 15, 118);
 
   const hipXDeg = -(worldThighForwardDeg + posePelvisXDeg);
 
-  // Knee flexion (bends shin backward):
-  // - 0.00..0.34 Stance: ~22 deg at strike -> ~26 deg mid-stance -> ~14 deg at 0.32
-  //   (straightening slightly at 0.28..0.34 keeps stance foot lower than descending swing foot!)
-  // - 0.38..0.60 Pull: fast upward fold peaking around 0.56 (~92-112 deg)
-  // - 0.60..0.96 Descent: stays well-bent through 0.85 so swing foot stays clearly airborne until 0.96!
-  const strikeBaseKnee = isInPlace ? 18 : lerp(20, 23, paceNorm);
-  const midStanceFlex = bump(legPhase, 0.12, 0.12) * 6;
-  const terminalStanceExt = bump(legPhase, 0.31, 0.09) * -6;
-  const pullPeakDeg = isInPlace ? 74 : lerp(80, 96, paceNorm);
-  const posePullFold = asymBump(legPhase, 0.58, 0.18, 0.32) * pullPeakDeg;
-  const descentClearance = bump(legPhase, 0.82, 0.15) * lerp(18, 22, paceNorm);
-
-  const rawKneeDeg =
-    strikeBaseKnee + midStanceFlex + terminalStanceExt + posePullFold + descentClearance;
-  const minNoKickKnee = Math.max(16, worldThighForwardDeg + 7);
-  const kneeXDeg = clamp(Math.max(rawKneeDeg, minNoKickKnee), 14, 124);
-
-  // Midfoot / ball-of-foot landing under COM
-  const worldShinBackwardDeg = Math.max(0, kneeXDeg - worldThighForwardDeg);
-  const flatContactAnkle = clamp(worldShinBackwardDeg * 0.45, 2, 10);
-  const contactWeight = bump(legPhase, 0.10, 0.22);
-  const pullRelax = bump(legPhase, 0.58, 0.20) * -4;
-  const ankleXDeg = flatContactAnkle * contactWeight + pullRelax;
+  // Relaxed ankle: flat midfoot strike under COM, neutral/relaxed during pull & descent
+  const ankleKeys = [
+    [0.00, 4.5],
+    [0.15, 7.0],
+    [0.32, 6.0],
+    [0.48, -2.0],
+    [0.64, -4.0],
+    [0.84, 1.5]
+  ];
+  const ankleXDeg = evalCyclicSpline(legPhase, ankleKeys);
 
   return {
     hipX: hipXDeg * DEG2RAD,
@@ -202,56 +246,49 @@ function interpolateLeg(a, b, t) {
 }
 
 /**
- * Solves upper body + pelvis pose for the flawed/base state.
+ * Solves upper body + pelvis pose for the flawed states (sittingRun / longTail).
  */
-function solveUpperBase(phase, preset, sittingRun, longTail) {
+function solveUpperFlawed(phase, preset, sittingRun, longTail) {
   const s = preset.strideLengthFactor;
   const doubleFreq = Math.sin(phase * Math.PI * 4);
   const singleSin = Math.sin(phase * Math.PI * 2);
   const singleCos = Math.cos(phase * Math.PI * 2);
 
-  // Pelvis bounce (lowest at mid-stance 0.15 & 0.65, highest in flight 0.42 & 0.92)
+  // Pelvis bounce (lowest at mid-stance 0.15 & 0.65, highest in flight 0.40 & 0.90)
   const bounceAmp = preset.verticalBounce * lerp(1, 0.72, sittingRun);
-  const bounce = -Math.sin((phase - 0.02) * Math.PI * 4) * bounceAmp;
+  const bounce = -Math.cos((phase - 0.15) * Math.PI * 4) * bounceAmp;
 
   // Sitting run drops pelvis lower into a crouch
-  const basePelvisY = 0.93 - sittingRun * 0.095 + bounce;
+  const basePelvisY = 0.91 - sittingRun * 0.095 + bounce;
 
   // Pelvis tilt around X:
-  // Normal: slight anterior tilt (+2..+4 deg)
-  // Sitting run: posterior tilt (-12..-15 deg) -> tailbone tucked, belly back
+  // Sitting run: posterior tilt (-12..-15 deg) -> tailbone tucked, hips dropped back
   const basePelvisTiltDeg = 2.5 + sittingRun * -15.5 + longTail * 2.0;
 
-  // Spine & Chest compensate if pelvis tilts back so head stays roughly upright,
-  // while adding slight forward lean at faster paces.
   const leanDeg = preset.torsoLeanDeg;
   const spineXDeg = leanDeg * 0.45 + sittingRun * 11.5;
   const chestXDeg = leanDeg * 0.55 + sittingRun * 5.0;
   const headXDeg = -(leanDeg * 0.5 + sittingRun * 3.5);
 
-  // Counter-rotation of pelvis & torso around Y (subtle biomechanical twist)
   const pelvisYawDeg = -singleCos * lerp(3.5, 6.5, s);
   const spineYawDeg = singleCos * lerp(4.0, 7.5, s);
   const chestYawDeg = singleCos * lerp(3.5, 6.0, s);
   const pelvisRollDeg = singleSin * 2.2;
 
-  // Arms swing opposite to legs:
-  // Left leg forward around phase 0.87..0.0 -> Left arm swings BACK (+X), Right arm swings FORWARD (-X)
   const armAmp = preset.armSwingDeg * (1 + longTail * 0.12 - sittingRun * 0.15);
-  const armWaveL = Math.cos((phase + 0.08) * Math.PI * 2); // +1 near 0.92 (L leg forward -> L arm back)
+  const armWaveL = Math.cos((phase + 0.08) * Math.PI * 2);
   const armWaveR = -armWaveL;
 
   const shoulderLXDeg = armWaveL * armAmp + 6;
   const shoulderRXDeg = armWaveR * armAmp + 6;
 
-  // Elbows stay bent forward (-X); bend tighter on forward swing
   const elbowBaseDeg = -84 + sittingRun * 12;
   const elbowLXDeg = elbowBaseDeg - Math.max(0, -armWaveL) * 14;
   const elbowRXDeg = elbowBaseDeg - Math.max(0, -armWaveR) * 14;
 
   return {
     pelvisY: basePelvisY,
-    pelvisZ: -sittingRun * 0.04, // subtle rearward shift of hips when sitting
+    pelvisZ: -sittingRun * 0.04,
     pelvisX: basePelvisTiltDeg * DEG2RAD,
     pelvisYRot: pelvisYawDeg * DEG2RAD,
     pelvisZRot: pelvisRollDeg * DEG2RAD,
@@ -271,10 +308,9 @@ function solveUpperBase(phase, preset, sittingRun, longTail) {
 }
 
 /**
- * Solves upper body + pelvis pose for Pose Method target form.
- * Key features:
- * - Whole-body forward lean from ankles/pelvis (aligned stack: pelvis -> spine -> chest -> head)
- * - Neutral/buoyant pelvis height
+ * Solves upper body + pelvis pose for Pose Method (standard target form).
+ * - Whole-body forward lean from ankles/pelvis (aligned stack)
+ * - Grounded pelvis height aligned with bent-knee stance geometry (no mid-air hovering)
  * - Compact 90° arm swing with crisp backward elbow drive
  */
 function solveUpperPoseMethod(phase, preset) {
@@ -282,15 +318,16 @@ function solveUpperPoseMethod(phase, preset) {
   const singleSin = Math.sin(phase * Math.PI * 2);
   const singleCos = Math.cos(phase * Math.PI * 2);
 
-  const bounce = -Math.sin(phase * Math.PI * 4) * (preset.verticalBounce * 0.72);
-  const pelvisY = 0.945 + bounce;
+  // Lowest at mid-stance (0.15 & 0.65), subtle lift during brief flight (0.40 & 0.90)
+  const bounce = -Math.cos((phase - 0.15) * Math.PI * 4) * (preset.verticalBounce * 0.55);
+  const pelvisY = 0.898 + bounce;
 
   // Whole-body lean from the ground up: pelvis, spine, and chest align cleanly forward
   const poseLeanDeg = Math.max(5.5, preset.torsoLeanDeg * 1.25);
   const pelvisXDeg = poseLeanDeg * 0.68;
   const spineXDeg = poseLeanDeg * 0.20;
   const chestXDeg = poseLeanDeg * 0.12;
-  const headXDeg = -poseLeanDeg * 0.65; // eyes level forward
+  const headXDeg = -poseLeanDeg * 0.65;
 
   const pelvisYawDeg = -singleCos * lerp(2.5, 4.5, s);
   const spineYawDeg = singleCos * lerp(3.0, 5.5, s);
@@ -308,7 +345,7 @@ function solveUpperPoseMethod(phase, preset) {
 
   return {
     pelvisY,
-    pelvisZ: 0.015, // hips slightly forward over support
+    pelvisZ: 0.015,
     pelvisXDeg,
     pelvisX: pelvisXDeg * DEG2RAD,
     pelvisYRot: pelvisYawDeg * DEG2RAD,
@@ -330,50 +367,100 @@ function solveUpperPoseMethod(phase, preset) {
 /**
  * Computes complete biomechanical pose for the skeleton at a given gait phase.
  *
- * @param {number} phase Normalized cycle phase in [0, 1)
- * @param {object} params
- * @param {string} params.paceId Key in PACE_PRESETS
- * @param {number} params.sittingRun 0..1
- * @param {number} params.longTail 0..1
- * @param {number} params.poseMethod 0..1
+ * New unified model:
+ *   - activeForm: 'pose' | 'sitting' | 'longTail'
+ *   - correction: 0..1 (0 = full flawed form, 1 = 100% standard Pose Method)
+ *
+ * Also remains backward-compatible if legacy { sittingRun, longTail, poseMethod } are passed.
  */
-export function solveRunningPose(phase, { paceId, sittingRun, longTail, poseMethod }) {
+export function solveRunningPose(
+  phase,
+  {
+    paceId,
+    activeForm,
+    correction,
+    sittingRun = 0,
+    longTail = 0,
+    poseMethod = 0
+  }
+) {
   const preset = PACE_PRESETS[paceId] || PACE_PRESETS.pace7;
   const phaseL = ((phase % 1) + 1) % 1;
   const phaseR = (phaseL + 0.5) % 1;
 
-  // Base (with user's sittingRun + longTail flaw sliders)
-  const baseUpper = solveUpperBase(phaseL, preset, sittingRun, longTail);
-  const baseLegL = solveLegBase(phaseL, preset, sittingRun, longTail);
-  const baseLegR = solveLegBase(phaseR, preset, sittingRun, longTail);
-
-  // Target Pose Method posture
+  // Target Pose Method posture (standard baseline)
   const poseUpper = solveUpperPoseMethod(phaseL, preset);
   const poseLegL = solveLegPoseMethod(phaseL, preset, poseUpper.pelvisXDeg);
   const poseLegR = solveLegPoseMethod(phaseR, preset, poseUpper.pelvisXDeg);
 
-  // Smooth interpolation toward Pose Method
-  const t = clamp(poseMethod, 0, 1);
+  // Resolve flawed weights and interpolation factor t (0 = flawed, 1 = Pose Method)
+  let sitWeight = sittingRun;
+  let tailWeight = longTail;
+  let t = clamp(poseMethod, 0, 1);
+
+  if (activeForm) {
+    if (activeForm === 'pose') {
+      t = 1;
+    } else if (activeForm === 'sitting') {
+      sitWeight = 1;
+      tailWeight = 0;
+      t = clamp(correction ?? 0, 0, 1);
+    } else if (activeForm === 'longTail') {
+      sitWeight = 0;
+      tailWeight = 1;
+      t = clamp(correction ?? 0, 0, 1);
+    }
+  }
+
+  // Fast path for pure Pose Method
+  if (t >= 1) {
+    return {
+      preset,
+      pelvisY: poseUpper.pelvisY,
+      pelvisZ: poseUpper.pelvisZ,
+      pelvisX: poseUpper.pelvisX,
+      pelvisYRot: poseUpper.pelvisYRot,
+      pelvisZRot: poseUpper.pelvisZRot,
+      spineX: poseUpper.spineX,
+      spineYRot: poseUpper.spineYRot,
+      chestX: poseUpper.chestX,
+      chestYRot: poseUpper.chestYRot,
+      headX: poseUpper.headX,
+      shoulderLX: poseUpper.shoulderLX,
+      shoulderRX: poseUpper.shoulderRX,
+      shoulderLZ: poseUpper.shoulderLZ,
+      shoulderRZ: poseUpper.shoulderRZ,
+      elbowLX: poseUpper.elbowLX,
+      elbowRX: poseUpper.elbowRX,
+      legL: poseLegL,
+      legR: poseLegR
+    };
+  }
+
+  // Flawed starting form
+  const flawedUpper = solveUpperFlawed(phaseL, preset, sitWeight, tailWeight);
+  const flawedLegL = solveLegFlawed(phaseL, preset, sitWeight, tailWeight);
+  const flawedLegR = solveLegFlawed(phaseR, preset, sitWeight, tailWeight);
 
   return {
     preset,
-    pelvisY: lerp(baseUpper.pelvisY, poseUpper.pelvisY, t),
-    pelvisZ: lerp(baseUpper.pelvisZ, poseUpper.pelvisZ, t),
-    pelvisX: lerp(baseUpper.pelvisX, poseUpper.pelvisX, t),
-    pelvisYRot: lerp(baseUpper.pelvisYRot, poseUpper.pelvisYRot, t),
-    pelvisZRot: lerp(baseUpper.pelvisZRot, poseUpper.pelvisZRot, t),
-    spineX: lerp(baseUpper.spineX, poseUpper.spineX, t),
-    spineYRot: lerp(baseUpper.spineYRot, poseUpper.spineYRot, t),
-    chestX: lerp(baseUpper.chestX, poseUpper.chestX, t),
-    chestYRot: lerp(baseUpper.chestYRot, poseUpper.chestYRot, t),
-    headX: lerp(baseUpper.headX, poseUpper.headX, t),
-    shoulderLX: lerp(baseUpper.shoulderLX, poseUpper.shoulderLX, t),
-    shoulderRX: lerp(baseUpper.shoulderRX, poseUpper.shoulderRX, t),
-    shoulderLZ: lerp(baseUpper.shoulderLZ, poseUpper.shoulderLZ, t),
-    shoulderRZ: lerp(baseUpper.shoulderRZ, poseUpper.shoulderRZ, t),
-    elbowLX: lerp(baseUpper.elbowLX, poseUpper.elbowLX, t),
-    elbowRX: lerp(baseUpper.elbowRX, poseUpper.elbowRX, t),
-    legL: interpolateLeg(baseLegL, poseLegL, t),
-    legR: interpolateLeg(baseLegR, poseLegR, t)
+    pelvisY: lerp(flawedUpper.pelvisY, poseUpper.pelvisY, t),
+    pelvisZ: lerp(flawedUpper.pelvisZ, poseUpper.pelvisZ, t),
+    pelvisX: lerp(flawedUpper.pelvisX, poseUpper.pelvisX, t),
+    pelvisYRot: lerp(flawedUpper.pelvisYRot, poseUpper.pelvisYRot, t),
+    pelvisZRot: lerp(flawedUpper.pelvisZRot, poseUpper.pelvisZRot, t),
+    spineX: lerp(flawedUpper.spineX, poseUpper.spineX, t),
+    spineYRot: lerp(flawedUpper.spineYRot, poseUpper.spineYRot, t),
+    chestX: lerp(flawedUpper.chestX, poseUpper.chestX, t),
+    chestYRot: lerp(flawedUpper.chestYRot, poseUpper.chestYRot, t),
+    headX: lerp(flawedUpper.headX, poseUpper.headX, t),
+    shoulderLX: lerp(flawedUpper.shoulderLX, poseUpper.shoulderLX, t),
+    shoulderRX: lerp(flawedUpper.shoulderRX, poseUpper.shoulderRX, t),
+    shoulderLZ: lerp(flawedUpper.shoulderLZ, poseUpper.shoulderLZ, t),
+    shoulderRZ: lerp(flawedUpper.shoulderRZ, poseUpper.shoulderRZ, t),
+    elbowLX: lerp(flawedUpper.elbowLX, poseUpper.elbowLX, t),
+    elbowRX: lerp(flawedUpper.elbowRX, poseUpper.elbowRX, t),
+    legL: interpolateLeg(flawedLegL, poseLegL, t),
+    legR: interpolateLeg(flawedLegR, poseLegR, t)
   };
 }

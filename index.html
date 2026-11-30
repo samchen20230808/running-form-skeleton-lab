@@ -26,7 +26,7 @@
           </div>
           <div class="metric-card">
             <span class="metric-label">步頻 (Cadence)</span>
-            <strong id="hud-spm" class="metric-value">170 SPM</strong>
+            <strong id="hud-spm" class="metric-value">174 SPM</strong>
           </div>
           <div class="metric-card">
             <span class="metric-label">跑帶速度</span>
@@ -60,35 +60,36 @@
             <div id="pace-buttons" class="btn-grid-3"></div>
           </section>
 
-          <!-- Posture Deformations & Pose Method -->
+          <!-- Running Form Selector & Pose Method Correction -->
           <section class="panel-section">
             <div class="section-head">
-              <h2>跑姿變形與 Pose Method 漸變</h2>
-              <button id="btn-reset-form" class="mini-btn" type="button">重置姿態</button>
+              <h2>跑姿模式與 Pose Method 矯正</h2>
+              <button id="btn-reset-form" class="mini-btn" type="button">重置標準</button>
             </div>
 
-            <div class="slider-group">
-              <div class="slider-label">
-                <span>坐著跑 <small>骨盆後傾・臀部下沉・跨步偏前</small></span>
-                <strong id="val-sitting">0%</strong>
-              </div>
-              <input id="slider-sitting" type="range" min="0" max="100" value="0" />
+            <div id="form-buttons" class="btn-grid-3">
+              <button type="button" class="pill-btn pose-active" data-form="pose">Pose Method</button>
+              <button type="button" class="pill-btn" data-form="sitting">坐著跑</button>
+              <button type="button" class="pill-btn" data-form="longTail">長尾巴</button>
             </div>
 
-            <div class="slider-group">
-              <div class="slider-label">
-                <span>長尾巴 <small>腳跟後上抬過高・回收延遲</small></span>
-                <strong id="val-longtail">0%</strong>
-              </div>
-              <input id="slider-longtail" type="range" min="0" max="100" value="0" />
-            </div>
+            <p id="form-desc" class="form-desc">
+              重心正下方支撐・整體微前傾・膕繩肌垂直拉起腳跟
+            </p>
 
-            <div class="slider-group pose-slider">
+            <div id="correction-group" class="slider-group pose-slider is-locked">
               <div class="slider-label">
-                <span>Pose Method 漸變 <small>重心正下方支撐・前傾・垂直拉起</small></span>
-                <strong id="val-pose">0%</strong>
+                <span>矯正至 Pose Method</span>
+                <strong id="val-correction">100%</strong>
               </div>
-              <input id="slider-pose" type="range" min="0" max="100" value="0" />
+              <input id="slider-correction" type="range" min="0" max="100" value="100" disabled />
+              <div class="slider-endpoints">
+                <span id="correction-left-label">錯誤跑姿</span>
+                <span class="endpoint-pose">Pose Method (標準)</span>
+              </div>
+              <div id="correction-hint" class="correction-hint">
+                目前已為標準 Pose Method，切換「坐著跑」或「長尾巴」即可體驗漸變矯正。
+              </div>
             </div>
           </section>
 
