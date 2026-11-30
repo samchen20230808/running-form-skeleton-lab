@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Running Form Skeleton Lab — 跑步骨架與步態分析實驗室</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene-canvas"></canvas>
+
+      <!-- Top-left Telemetry HUD -->
+      <header class="hud-top">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <div>
+            <h1>Running Form Skeleton Lab</h1>
+            <p class="subtitle">3D 跑步骨架與步態演變實驗室</p>
+          </div>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="metric-card">
+            <span class="metric-label">目前配速</span>
+            <strong id="hud-pace" class="metric-value">7:00 /km</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">步頻 (Cadence)</span>
+            <strong id="hud-spm" class="metric-value">170 SPM</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">跑帶速度</span>
+            <strong id="hud-speed" class="metric-value">8.6 km/h</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">前腳相對重心</span>
+            <strong id="hud-offset" class="metric-value">-- cm</strong>
+          </div>
+        </div>
+      </header>
+
+      <!-- Bottom-left Legend & Quick Hints -->
+      <div class="legend-bar">
+        <span class="legend-item"><i class="swatch left"></i>左半身 / 左腳跟</span>
+        <span class="legend-item"><i class="swatch right"></i>右半身 / 右腳跟</span>
+        <span class="legend-item"><i class="swatch pelvis"></i>黃球：骨盆</span>
+        <span class="legend-item"><i class="swatch com"></i>綠球：重心(COM)</span>
+        <span class="legend-item"><i class="swatch spine"></i>白球：脊椎</span>
+        <span class="legend-item hint">快捷鍵：<kbd>Space</kbd> 播放/暫停 · <kbd>←</kbd><kbd>→</kbd> 單格 · <kbd>1</kbd> 側 <kbd>2</kbd> 正 <kbd>3</kbd> 自由</span>
+      </div>
+
+      <!-- Right Control Panel -->
+      <aside class="control-panel">
+        <div class="panel-scroll">
+          <!-- Pace Presets -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>模式與配速 (Pace Presets)</h2>
+            </div>
+            <div id="pace-buttons" class="btn-grid-3"></div>
+          </section>
+
+          <!-- Posture Deformations & Pose Method -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>跑姿變形與 Pose Method 漸變</h2>
+              <button id="btn-reset-form" class="mini-btn" type="button">重置姿態</button>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-label">
+                <span>坐著跑 <small>骨盆後傾・臀部下沉・跨步偏前</small></span>
+                <strong id="val-sitting">0%</strong>
+              </div>
+              <input id="slider-sitting" type="range" min="0" max="100" value="0" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-label">
+                <span>長尾巴 <small>腳跟後上抬過高・回收延遲</small></span>
+                <strong id="val-longtail">0%</strong>
+              </div>
+              <input id="slider-longtail" type="range" min="0" max="100" value="0" />
+            </div>
+
+            <div class="slider-group pose-slider">
+              <div class="slider-label">
+                <span>Pose Method 漸變 <small>重心正下方支撐・前傾・垂直拉起</small></span>
+                <strong id="val-pose">0%</strong>
+              </div>
+              <input id="slider-pose" type="range" min="0" max="100" value="0" />
+            </div>
+          </section>
+
+          <!-- Visual Guides & Scale -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>輔助視覺與縮放</h2>
+            </div>
+            <div class="toggle-row">
+              <label class="toggle-chip">
+                <input id="toggle-trail" type="checkbox" checked />
+                <span>腳跟運動軌跡線 (Trail)</span>
+              </label>
+              <label class="toggle-chip">
+                <input id="toggle-com" type="checkbox" checked />
+                <span>重心垂直參考線</span>
+              </label>
+              <label class="toggle-chip">
+                <input id="toggle-helper" type="checkbox" checked />
+                <span>SkeletonHelper 骨架線</span>
+              </label>
+            </div>
+
+            <div class="slider-group" style="margin-top: 10px">
+              <div class="slider-label">
+                <span>模型縮放 (Scale)</span>
+                <strong id="val-scale">1.00x</strong>
+              </div>
+              <input id="slider-scale" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
+            </div>
+          </section>
+
+          <!-- Camera & Playback -->
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>視角與播放控制</h2>
+            </div>
+
+            <div class="btn-grid-3" id="camera-buttons">
+              <button type="button" class="pill-btn active" data-cam="side">側面視角 (1)</button>
+              <button type="button" class="pill-btn" data-cam="front">正面視角 (2)</button>
+              <button type="button" class="pill-btn" data-cam="free">自由視角 (3)</button>
+            </div>
+
+            <div class="playback-row">
+              <button id="btn-play-pause" type="button" class="primary-btn">暫停 (Space)</button>
+              <div id="speed-buttons" class="speed-group">
+                <button type="button" class="pill-btn" data-speed="0.25">0.25x</button>
+                <button type="button" class="pill-btn" data-speed="0.5">0.5x</button>
+                <button type="button" class="pill-btn active" data-speed="1">1x</button>
+              </div>
+            </div>
+
+            <div class="step-row">
+              <button id="btn-prev-frame" type="button" class="pill-btn" title="上一格 (← 或 ,)">◀ 上一格</button>
+              <span id="frame-readout" class="frame-readout">01 / 60 格</span>
+              <button id="btn-next-frame" type="button" class="pill-btn" title="下一格 (→ 或 .)">下一格 ▶</button>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
